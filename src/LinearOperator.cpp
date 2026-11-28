@@ -1,6 +1,7 @@
 #include "LinearOperator.h"
 
 #include "InputValidator.h"
+#include "Int8Linear.h"
 #include "ReferenceKernel.h"
 #include "Stopwatch.h"
 
@@ -74,18 +75,18 @@ std::unique_ptr<LinearOperator> make_operator(std::string_view kind, std::size_t
     if (kind == "reference") {
         return std::make_unique<ReferenceLinear>();
     }
-    if (kind == "scalar" || kind == "blocked") {
-        // Wired in by Int8Linear once Jenny's ScalarKernel/BlockedKernel land.
-        throw std::runtime_error("the INT8 '" + std::string(kind) +
-                                 "' operator is not integrated yet (waiting for the "
-                                 "ScalarKernel/BlockedKernel implementations)");
+    if (kind == "scalar") {
+        return std::make_unique<ScalarInt8Linear>();
+    }
+    if (kind == "blocked") {
+        return std::make_unique<BlockedInt8Linear>(block);
     }
     throw std::invalid_argument("unknown operator '" + std::string(kind) +
                                 "' (expected reference, scalar or blocked)");
 }
 
 std::vector<std::string> available_operators() {
-    return {"reference"};
+    return {"reference", "scalar", "blocked"};
 }
 
 }  // namespace qlinear

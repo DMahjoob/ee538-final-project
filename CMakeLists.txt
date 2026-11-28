@@ -44,6 +44,28 @@ add_executable(quant_error_analysis tools/quant_error_analysis.cpp)
 target_link_libraries(quant_error_analysis PRIVATE quantizer)
 project_warnings(quant_error_analysis)
 
+# --- Matrix storage and kernels (Jenny) --------------------------------------
+# Matrix<T> is header-only. The kernels use Quantizer::check_inner_dim().
+add_library(kernels src/PackedMatrix.cpp src/ScalarKernel.cpp src/BlockedKernel.cpp)
+target_include_directories(kernels PUBLIC include)
+target_link_libraries(kernels PUBLIC quantizer)
+project_warnings(kernels)
+
+if(BUILD_TESTING)
+    add_executable(matrix_tests tests/matrix_tests.cpp)
+    target_include_directories(matrix_tests PRIVATE tests)
+    target_link_libraries(matrix_tests PRIVATE kernels)
+    project_warnings(matrix_tests)
+    add_test(NAME matrix COMMAND matrix_tests)
+
+    # Uses the operators too, so it links the whole app library.
+    add_executable(kernel_tests tests/kernel_tests.cpp)
+    target_include_directories(kernel_tests PRIVATE tests)
+    target_link_libraries(kernel_tests PRIVATE qlinear_app)
+    project_warnings(kernel_tests)
+    add_test(NAME kernel COMMAND kernel_tests)
+endif()
+
 # --- Testing & integration (Gerson) ------------------------------------------
 # compile_commands.json for editors/clangd.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -64,9 +86,10 @@ add_library(qlinear_app
     src/InputValidator.cpp
     src/ReferenceKernel.cpp
     src/LinearOperator.cpp
+    src/Int8Linear.cpp
     src/Benchmark.cpp)
 target_include_directories(qlinear_app PUBLIC include)
-target_link_libraries(qlinear_app PUBLIC quantizer)
+target_link_libraries(qlinear_app PUBLIC quantizer kernels)
 project_warnings(qlinear_app)
 # Recorded in every benchmark CSV row.
 string(TOUPPER "${CMAKE_BUILD_TYPE}" qlinear_build_type)
@@ -141,4 +164,14 @@ if(BUILD_TESTING)
         gen --rows 2 --cols 2 --dist gamma --out -)
     qlinear_cli_test(bench_quick 0 "seed,dist,shape,m,k,n,operator"
         bench --config quick --sizes 8,16 --reps 1 --out -)
+
+    # INT8 operators end to end (Jenny): -1.4921 / -1.5115, ~1% from -1.5.
+    qlinear_cli_test(golden_scalar 0 "scalar:.*-1\\.49.*-1\\.51"
+        run --x ${qlinear_data}/golden_x.txt --w ${qlinear_data}/golden_w.txt
+            --kernel scalar)
+    qlinear_cli_test(golden_blocked 0 "blocked \\(block 1\\):.*-1\\.49.*-1\\.51"
+        run --x ${qlinear_data}/golden_x.txt --w ${qlinear_data}/golden_w.txt
+            --kernel blocked --block 1)
+    qlinear_cli_test(run_all_kernels 0 "reference:.*scalar:.*blocked"
+        run --x ${qlinear_data}/golden_x.txt --w ${qlinear_data}/golden_w.txt)
 endif()
