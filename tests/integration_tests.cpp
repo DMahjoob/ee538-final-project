@@ -1,12 +1,11 @@
 // Integration tests: the LinearOperator interface (virtual dispatch, stage
-// timing, error handling), the accuracy contract, and the benchmark driver.
-//
-// Phase B (when Jenny's kernels land) adds: golden INT32 accumulators
-// [-12033, -12192], scalar == blocked bit-for-bit, and the accuracy bounds
-// applied to the INT8 operators.
+// timing, error handling, memory estimates), the optimized float32 baseline,
+// and the benchmark driver. The INT8 operators' golden values, exactness and
+// accuracy bounds are tested in kernel_tests.cpp.
 
 #include "Benchmark.h"
 #include "DataGenerator.h"
+#include "FloatKernel.h"
 #include "LinearOperator.h"
 #include "QuantError.h"
 #include "Quantizer.h"
@@ -14,8 +13,6 @@
 #include "test_support.h"
 
 #include <algorithm>
-#include <cmath>
-#include <cstdint>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -26,35 +23,8 @@ using namespace qlinear;
 
 namespace {
 
-// Per-tensor symmetric INT8 round trip of X and W followed by an exact
-// INT32-style product, built only from Darius's Quantizer. Used to check the
-// accuracy contract before the real INT8 kernels are integrated; it is NOT a
-// kernel under test.
-std::vector<float> int8_emulation(const std::vector<float>& x, const std::vector<float>& w,
-                                  std::size_t m, std::size_t k, std::size_t n) {
-    const Quantizer quantizer;
-    const QuantizedTensor qx = quantizer.quantize(x);
-    const QuantizedTensor qw = quantizer.quantize(w);
-    std::vector<std::int32_t> acc(m * n, 0);
-    for (std::size_t i = 0; i < m; ++i) {
-        for (std::size_t j = 0; j < n; ++j) {
-            std::int32_t sum = 0;
-            for (std::size_t p = 0; p < k; ++p) {
-                sum += static_cast<std::int32_t>(qx.values[i * k + p]) * qw.values[j * k + p];
-            }
-            acc[i * n + j] = sum;
-        }
-    }
-    return Quantizer::dequantize_accumulator(acc, qx.scale, qw.scale);
-}
-
-double int8_relative_error(Distribution dist, std::size_t size) {
-    DataGenerator gen(538);
-    const auto spec = DistributionSpec::defaults(dist);
-    const auto x = gen.generate(spec, size, size);
-    const auto w = gen.generate(spec, size, size);
-    const auto y_ref = reference_linear(x, w, size, size, size);
-    return measure_error(y_ref, int8_emulation(x, w, size, size, size)).relative_fro;
+std::size_t count_data_rows(const std::string& csv) {
+    return static_cast<std::size_t>(std::count(csv.begin(), csv.end(), '\n')) - 1;
 }
 
 }  // namespace
@@ -122,23 +92,69 @@ int main() {
         }
     });
 
-    runner.add("accuracy contract: uniform < 1%, normal < 2.5%", [] {
-        // Per-tensor INT8 error grows with size for Gaussian inputs (the
-        // largest |x| grows, so the quantization step does too); see README.
-        for (std::size_t size : {64, 256}) {
-            const double uniform = int8_relative_error(Distribution::Uniform, size);
-            const double normal = int8_relative_error(Distribution::Normal, size);
-            std::cout << "  size " << size << ": uniform " << uniform * 100 << "%, normal "
-                      << normal * 100 << "%\n";
-            CHECK(uniform < 0.01);
-            CHECK(normal < 0.025);
-        }
+    runner.add("transpose: hand-computed 2 x 3 and size check", [] {
+        CHECK((transpose({1, 2, 3, 4, 5, 6}, 2, 3) == std::vector<float>{1, 4, 2, 5, 3, 6}));
+        CHECK((transpose({7}, 1, 1) == std::vector<float>{7}));
+        CHECK_THROWS(transpose({1, 2, 3}, 2, 2), std::invalid_argument);
     });
 
-    runner.add("all-zero input gives zero output and zero error", [] {
-        const std::vector<float> zeros(16, 0.0f);
-        const auto y = int8_emulation(zeros, zeros, 4, 4, 4);
-        CHECK((y == std::vector<float>(16, 0.0f)));
+    runner.add("float32 kernel matches the reference (all row remainders, non-square)", [] {
+        // m = 1..9 exercises the 4-row blocks and every 0-3 row remainder.
+        DataGenerator gen(21);
+        const auto spec = DistributionSpec::defaults(Distribution::Normal);
+        for (std::size_t m = 1; m <= 9; ++m) {
+            const std::size_t k = 37, n = 11;
+            const auto x = gen.generate(spec, m, k);
+            const auto w = gen.generate(spec, n, k);
+            const auto y = float32_linear(x, transpose(w, n, k), m, k, n);
+            const auto y_ref = reference_linear(x, w, m, k, n);
+            // float32 vs double accumulation: only rounding differences.
+            CHECK(measure_error(y_ref, y).relative_fro < 1e-6);
+        }
+        CHECK_THROWS(float32_linear({1, 2}, {1, 2, 3}, 1, 2, 2), std::invalid_argument);
+    });
+
+    runner.add("float32 operator: golden example, storage, timing, misuse", [] {
+        std::unique_ptr<LinearOperator> op = make_operator("float32", 1);
+        CHECK(op->name() == "float32");
+        CHECK_THROWS(op->forward({1.0f, -2.0f}, 1), std::logic_error);
+        op->prepare({0.5f, 1.0f, -1.0f, 0.25f}, 2, 2);
+        CHECK((op->forward({1.0f, -2.0f}, 1) == std::vector<float>{-1.5f, -1.5f}));
+        CHECK(op->weight_storage_bytes() == 4 * sizeof(float));
+        CHECK(op->forward_temp_bytes(1) == 0);
+        CHECK(op->last_times().compute_ms >= 0.0);
+        CHECK(op->last_times().quantize_x_ms == 0.0);
+        CHECK_THROWS(op->forward({1.0f}, 1), std::invalid_argument);
+    });
+
+    runner.add("float32 and reference agree on a larger random case", [] {
+        DataGenerator gen(538);
+        const auto spec = DistributionSpec::defaults(Distribution::Uniform);
+        const std::size_t m = 64, k = 256, n = 96;
+        const auto x = gen.generate(spec, m, k);
+        const auto w = gen.generate(spec, n, k);
+        auto fast = make_operator("float32", 1);
+        auto ref = make_operator("reference", 1);
+        fast->prepare(w, n, k);
+        ref->prepare(w, n, k);
+        CHECK(measure_error(ref->forward(x, m), fast->forward(x, m)).relative_fro < 1e-6);
+    });
+
+    runner.add("per-call memory estimates", [] {
+        // INT8 temporaries: the INT8 copy of X (m*k bytes) + INT32 accumulator
+        // (4*m*n bytes). The float32 operators allocate only the output.
+        const std::size_t m = 3, k = 5, n = 7;
+        const std::vector<float> w(n * k, 1.0f);
+        for (const char* name : {"scalar", "blocked"}) {
+            auto op = make_operator(name, 4);
+            op->prepare(w, n, k);
+            CHECK(op->forward_temp_bytes(m) == m * k + 4 * m * n);
+        }
+        for (const char* name : {"reference", "float32"}) {
+            auto op = make_operator(name, 4);
+            op->prepare(w, n, k);
+            CHECK(op->forward_temp_bytes(m) == 0);
+        }
     });
 
     runner.add("summarize computes order statistics", [] {
@@ -165,6 +181,7 @@ int main() {
         config.sizes = {4, 8};
         config.reps = 3;
         config.operators = {"reference"};
+        config.batches.clear();
         std::ostringstream csv;
         std::ostringstream log;
         const std::size_t rows = run_experiments(config, csv, log);
@@ -184,6 +201,37 @@ int main() {
         CHECK(data_lines == rows);
     });
 
+    runner.add("benchmark batch sweep: one case per M, every operator and block", [] {
+        ExperimentConfig config = quick_config();
+        config.sizes.clear();  // batch sweep only
+        config.batches = {1, 3};
+        config.batch_dim = 16;
+        config.blocks = {4, 8};
+        config.reps = 2;
+        std::ostringstream csv;
+        std::ostringstream log;
+        const std::size_t rows = run_experiments(config, csv, log);
+        // 2 batches x (reference + float32 + scalar + 2 blocked) x 2 reps
+        CHECK(rows == 20);
+        CHECK(count_data_rows(csv.str()) == 20);
+        CHECK(csv.str().find("batch,3,16,16,blocked,8,1,") != std::string::npos);
+    });
+
+    runner.add("benchmark records memory columns", [] {
+        ExperimentConfig config = quick_config();
+        config.sizes = {8};
+        config.shapes = {Shape::Square};
+        config.dists = {Distribution::Uniform};
+        config.batches.clear();
+        config.operators = {"scalar"};
+        config.reps = 1;
+        std::ostringstream csv;
+        std::ostringstream log;
+        run_experiments(config, csv, log);
+        // weight 8*8 + 4 scale bytes, temp 8*8 + 4*8*8, output 4*8*8
+        CHECK(csv.str().find(",68,320,256,") != std::string::npos);
+    });
+
     runner.add("benchmark driver rejects invalid configs", [] {
         std::ostringstream sink;
         ExperimentConfig c = quick_config();
@@ -191,6 +239,13 @@ int main() {
         CHECK_THROWS(run_experiments(c, sink, sink), std::invalid_argument);
         c = quick_config();
         c.sizes.clear();
+        c.batches.clear();
+        CHECK_THROWS(run_experiments(c, sink, sink), std::invalid_argument);
+        c = quick_config();
+        c.batches = {0};
+        CHECK_THROWS(run_experiments(c, sink, sink), std::invalid_argument);
+        c = quick_config();
+        c.shapes = {Shape::Batch};
         CHECK_THROWS(run_experiments(c, sink, sink), std::invalid_argument);
     });
 

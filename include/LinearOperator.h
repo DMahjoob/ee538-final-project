@@ -71,6 +71,11 @@ public:
     // structure (an explicit estimate, not measured peak memory).
     virtual std::size_t weight_storage_bytes() const = 0;
 
+    // Bytes of temporary buffers one forward() call with m rows allocates in
+    // addition to its float32 input and output (for INT8: the quantized copy
+    // of X and the INT32 accumulator). An explicit estimate; 0 by default.
+    virtual std::size_t forward_temp_bytes(std::size_t m) const;
+
 protected:
     LinearOperator() = default;
 
@@ -106,8 +111,27 @@ private:
     std::vector<float> w_;
 };
 
-// Creates an operator by name: "reference", "scalar" (INT8 scalar kernel) or
-// "blocked" (INT8 blocked kernel with the given block size). Throws
+// Optimized float32 operator: the fair SPEED baseline (see FloatKernel.h).
+// prepare() stores W transposed (K x N); forward() runs float32_linear().
+class Float32Linear final : public LinearOperator {
+public:
+    Float32Linear() = default;
+
+    std::string name() const override { return "float32"; }
+    std::size_t weight_storage_bytes() const override;
+
+protected:
+    void do_prepare(const std::vector<float>& w) override;
+    std::vector<float> do_forward(const std::vector<float>& x, std::size_t m,
+                                  StageTimes& times) override;
+
+private:
+    std::vector<float> wt_;  // K x N
+};
+
+// Creates an operator by name: "reference" (float32 accuracy reference),
+// "float32" (optimized float32 speed baseline), "scalar" (INT8 scalar kernel)
+// or "blocked" (INT8 blocked kernel with the given block size). Throws
 // std::invalid_argument for an unknown name or a block size of 0.
 std::unique_ptr<LinearOperator> make_operator(std::string_view kind, std::size_t block);
 

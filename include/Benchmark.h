@@ -73,28 +73,38 @@ Summary summarize(std::vector<double> samples);
 enum class Shape {
     Square,     // M = K = N = size
     SingleRow,  // M = 1, K = N = size (one token, as in LLM decoding)
+    Batch,      // M from ExperimentConfig::batches, K = N = batch_dim
 };
 
 std::string_view to_string(Shape shape);
-Shape parse_shape(std::string_view name);  // "square" | "single_row"
+// "square" | "single_row" (the batch sweep is selected with `batches`).
+Shape parse_shape(std::string_view name);
 
 struct ExperimentConfig {
     std::vector<std::size_t> sizes;
     std::vector<std::size_t> blocks;        // only used by the "blocked" operator
-    std::vector<Shape> shapes;
+    std::vector<Shape> shapes;              // Square and/or SingleRow
     std::vector<Distribution> dists;
     std::vector<std::string> operators;     // names for make_operator()
+
+    // Batch-size sweep: M takes each value in `batches` with K = N =
+    // batch_dim. Timing does not depend on the values, so the sweep uses only
+    // the first distribution in `dists`. Empty `batches` disables it.
+    std::vector<std::size_t> batches;
+    std::size_t batch_dim = 1024;
+
     int warmup = 1;
     int reps = 5;
     std::uint32_t seed = 538;
 };
 
 // The proposal's grid: sizes 64/256/1024/2048, blocks 16/32/64/128, square and
-// single-row shapes, uniform/normal/normal_outliers, 1 warm-up + 5 reps.
+// single-row shapes, uniform/normal/normal_outliers; plus a batch sweep
+// M = 1/8/32/128/512 at K = N = 1024; 1 warm-up + 5 reps.
 ExperimentConfig default_config();
 
 // A fast smoke test of the same pipeline: sizes 64/128, blocks 16/64,
-// 1 warm-up + 2 reps.
+// batches 1/4/16 at K = N = 64, 1 warm-up + 2 reps.
 ExperimentConfig quick_config();
 
 // Column names, in the order run_experiments() writes them.

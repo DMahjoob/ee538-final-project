@@ -1,5 +1,6 @@
 #include "LinearOperator.h"
 
+#include "FloatKernel.h"
 #include "InputValidator.h"
 #include "Int8Linear.h"
 #include "ReferenceKernel.h"
@@ -54,6 +55,10 @@ std::vector<float> LinearOperator::forward(const std::vector<float>& x, std::siz
     return y;
 }
 
+std::size_t LinearOperator::forward_temp_bytes(std::size_t /*m*/) const {
+    return 0;
+}
+
 std::size_t ReferenceLinear::weight_storage_bytes() const {
     return w_.size() * sizeof(float);
 }
@@ -70,10 +75,29 @@ std::vector<float> ReferenceLinear::do_forward(const std::vector<float>& x, std:
     return y;
 }
 
+std::size_t Float32Linear::weight_storage_bytes() const {
+    return wt_.size() * sizeof(float);
+}
+
+void Float32Linear::do_prepare(const std::vector<float>& w) {
+    wt_ = transpose(w, out_features(), in_features());
+}
+
+std::vector<float> Float32Linear::do_forward(const std::vector<float>& x, std::size_t m,
+                                             StageTimes& times) {
+    Stopwatch timer;
+    std::vector<float> y = float32_linear(x, wt_, m, in_features(), out_features());
+    times.compute_ms = timer.elapsed_ms();
+    return y;
+}
+
 std::unique_ptr<LinearOperator> make_operator(std::string_view kind, std::size_t block) {
     validate_block_size(block);
     if (kind == "reference") {
         return std::make_unique<ReferenceLinear>();
+    }
+    if (kind == "float32") {
+        return std::make_unique<Float32Linear>();
     }
     if (kind == "scalar") {
         return std::make_unique<ScalarInt8Linear>();
@@ -82,11 +106,11 @@ std::unique_ptr<LinearOperator> make_operator(std::string_view kind, std::size_t
         return std::make_unique<BlockedInt8Linear>(block);
     }
     throw std::invalid_argument("unknown operator '" + std::string(kind) +
-                                "' (expected reference, scalar or blocked)");
+                                "' (expected reference, float32, scalar or blocked)");
 }
 
 std::vector<std::string> available_operators() {
-    return {"reference", "scalar", "blocked"};
+    return {"reference", "float32", "scalar", "blocked"};
 }
 
 }  // namespace qlinear

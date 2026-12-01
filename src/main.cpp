@@ -40,13 +40,14 @@ const char* const kUsage =
     "usage:\n"
     "  qlinear gen   --rows R --cols C --dist NAME [--seed S] --out FILE\n"
     "                NAME: uniform | normal | normal_outliers | zeros\n"
-    "  qlinear run   --x X.txt --w W.txt [--kernel reference|scalar|blocked|all]\n"
+    "  qlinear run   --x X.txt --w W.txt [--kernel reference|float32|scalar|blocked|all]\n"
     "                [--block B] [--out Y.txt]\n"
     "                computes Y = X * W^T and reports its error against the float32\n"
     "                reference; --out needs a single --kernel\n"
     "  qlinear bench [--config default|quick] [--reps N] [--warmup N] [--seed S]\n"
     "                [--sizes 64,256] [--blocks 16,64] [--shapes square,single_row]\n"
-    "                [--dists uniform,normal] [--operators reference,blocked]\n"
+    "                [--dists uniform,normal] [--operators reference,float32,scalar,blocked]\n"
+    "                [--batches 1,8,64|none] [--batch-dim 1024]\n"
     "                --out FILE.csv   (use '-' for stdout; progress goes to stderr)\n"
     "  qlinear help\n"
     "\n"
@@ -233,7 +234,8 @@ int cmd_run(int argc, char** argv) {
 int cmd_bench(int argc, char** argv) {
     const Args args(argc, argv, 2,
                     {"--config", "--reps", "--warmup", "--seed", "--sizes", "--blocks",
-                     "--shapes", "--dists", "--operators", "--out"});
+                     "--shapes", "--dists", "--operators", "--batches", "--batch-dim",
+                     "--out"});
     const std::string preset = args.get("--config", "default");
     ExperimentConfig config;
     if (preset == "default") {
@@ -270,6 +272,14 @@ int cmd_bench(int argc, char** argv) {
         for (const std::string& d : split_list(args.required("--dists"), "--dists")) {
             config.dists.push_back(parse_distribution(d));
         }
+    }
+    if (args.has("--batches")) {
+        const std::string text = args.required("--batches");
+        config.batches = text == "none" ? std::vector<std::size_t>{}
+                                        : parse_size_list(text, "--batches");
+    }
+    if (args.has("--batch-dim")) {
+        config.batch_dim = parse_size(args.required("--batch-dim"), "--batch-dim");
     }
     if (args.has("--operators")) {
         config.operators = split_list(args.required("--operators"), "--operators");
