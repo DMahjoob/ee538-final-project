@@ -176,7 +176,8 @@ int main() {
 
     runner.add("make_operator builds the INT8 operators", [] {
         const std::vector<std::string> names = available_operators();
-        CHECK((names == std::vector<std::string>{"reference", "scalar", "blocked"}));
+        CHECK((names ==
+               std::vector<std::string>{"reference", "float32", "scalar", "blocked"}));
         CHECK(make_operator("scalar", 64)->name() == "scalar");
         auto blocked = make_operator("blocked", 16);
         CHECK(blocked->name() == "blocked");

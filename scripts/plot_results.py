@@ -60,28 +60,45 @@ def summarize(rows):
         entry["rel_fro_err"] = float(reps[0]["rel_fro_err"])
         entry["max_abs_err"] = float(reps[0]["max_abs_err"])
         entry["weight_bytes"] = int(reps[0]["weight_bytes"])
+        entry["temp_bytes"] = int(reps[0].get("temp_bytes", 0) or 0)
+        entry["output_bytes"] = int(reps[0].get("output_bytes", 0) or 0)
         entry["label"] = entry["operator"] + (f" b={entry['block']}" if entry["block"] else "")
         summary.append(entry)
-    summary.sort(key=lambda e: (e["dist"], e["shape"], e["k"], e["operator"], e["block"]))
+
+    # Speedup of each configuration over the optimized float32 baseline on the
+    # same inputs (None when no float32 run exists for that case).
+    baseline = {(e["dist"], e["shape"], e["m"], e["k"], e["n"]): e["total_ms"][1]
+                for e in summary if e["operator"] == "float32"}
+    for e in summary:
+        base = baseline.get((e["dist"], e["shape"], e["m"], e["k"], e["n"]))
+        e["speedup"] = base / e["total_ms"][1] if base and e["total_ms"][1] > 0 else None
+
+    summary.sort(key=lambda e: (e["dist"], e["shape"], e["k"], e["m"], e["operator"],
+                                e["block"]))
     return summary
 
 
 def write_table(summary, path, source):
     with open(path, "w") as f:
         f.write(f"# Benchmark summary\n\nSource: `{source}`. Times in ms: median "
-                "[Q1, Q3] over the measured repetitions.\n\n")
+                "[Q1, Q3] over the measured repetitions. *vs float32* is the optimized "
+                "float32 operator's median total time divided by this one's (> 1 = faster). "
+                "Bytes are explicit estimates from the data structures: *weight* = stored "
+                "W, *temp* = per-call buffers besides the float32 input/output.\n\n")
         f.write("| dist | shape | M×K×N | operator | reps | total ms | compute ms | "
-                "quantize X ms | dequantize ms | prepare ms | rel. error | weight bytes |\n")
-        f.write("|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+                "quantize X ms | dequantize ms | prepare ms | vs float32 | rel. error | "
+                "weight bytes | temp bytes |\n")
+        f.write("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
         for e in summary:
             def cell(field):
                 q1, med, q3 = e[field]
                 return f"{med:.4g} [{q1:.4g}, {q3:.4g}]"
+            speedup = f"{e['speedup']:.2f}×" if e["speedup"] is not None else "–"
             f.write(f"| {e['dist']} | {e['shape']} | {e['m']}×{e['k']}×{e['n']} | "
                     f"{e['label']} | {e['reps']} | {cell('total_ms')} | {cell('compute_ms')} | "
                     f"{e['quantize_x_ms'][1]:.4g} | {e['dequantize_ms'][1]:.4g} | "
-                    f"{e['prepare_ms'][1]:.4g} | {e['rel_fro_err']:.3%} | "
-                    f"{e['weight_bytes']:,} |\n")
+                    f"{e['prepare_ms'][1]:.4g} | {speedup} | {e['rel_fro_err']:.3%} | "
+                    f"{e['weight_bytes']:,} | {e['temp_bytes']:,} |\n")
 
 
 def plot_all(summary, plot_dir, name):
@@ -91,7 +108,7 @@ def plot_all(summary, plot_dir, name):
 
     written = []
     dists = sorted({e["dist"] for e in summary})
-    shapes = sorted({e["shape"] for e in summary})
+    shapes = sorted({e["shape"] for e in summary} - {"batch"})
     # Timing barely depends on the values, so time plots use one distribution.
     timing_dist = "uniform" if "uniform" in dists else dists[0]
 
@@ -166,8 +183,54 @@ def plot_all(summary, plot_dir, name):
         plt.close(fig)
         written.append(path)
 
-    # 4. Numerical error vs size per distribution (non-reference operators).
-    approx = [e for e in summary if e["operator"] != "reference" and e["shape"] == "square"]
+    # 4. Batch sweep: total time vs M at fixed K = N.
+    batch = [e for e in summary if e["shape"] == "batch"]
+    if batch:
+        fig, ax = plt.subplots(figsize=(7, 4.5))
+        for label in sorted({e["label"] for e in batch}):
+            pts = sorted((e for e in batch if e["label"] == label), key=lambda e: e["m"])
+            ax.plot([e["m"] for e in pts], [e["total_ms"][1] for e in pts],
+                    marker="o", label=label)
+        ax.set_xscale("log", base=2)
+        ax.set_yscale("log")
+        ax.set_xlabel(f"batch size M (K = N = {batch[0]['k']})")
+        ax.set_ylabel("total time per forward (ms, median)")
+        ax.set_title(f"Batch-size sweep ({batch[0]['dist']} inputs)")
+        ax.grid(True, which="both", alpha=0.3)
+        ax.legend(fontsize=8)
+        path = os.path.join(plot_dir, f"{name}_batch_sweep.png")
+        fig.tight_layout()
+        fig.savefig(path, dpi=150)
+        plt.close(fig)
+        written.append(path)
+
+    # 5. Memory at the largest square size: stored weights + per-call temps.
+    square = [e for e in summary if e["shape"] == "square" and e["dist"] == timing_dist]
+    if square:
+        largest = max(e["k"] for e in square)
+        sel = {}
+        for e in square:
+            if e["k"] == largest:
+                sel.setdefault(e["operator"], e)  # one block size is enough
+        ops = sorted(sel)
+        mib = 1024 * 1024
+        weights = [sel[o]["weight_bytes"] / mib for o in ops]
+        temps = [sel[o]["temp_bytes"] / mib for o in ops]
+        fig, ax = plt.subplots(figsize=(7, 4.5))
+        ax.bar(ops, weights, label="stored weights")
+        ax.bar(ops, temps, bottom=weights, label="per-call temporaries")
+        ax.set_ylabel("MiB (explicit estimate)")
+        ax.set_title(f"Memory at size {largest} (square)")
+        ax.legend(fontsize=8)
+        path = os.path.join(plot_dir, f"{name}_memory.png")
+        fig.tight_layout()
+        fig.savefig(path, dpi=150)
+        plt.close(fig)
+        written.append(path)
+
+    # 6. Numerical error vs size per distribution (non-reference operators).
+    approx = [e for e in summary if e["operator"] != "reference" and e["shape"] == "square"
+              and e["rel_fro_err"] > 0]
     if approx:
         fig, ax = plt.subplots(figsize=(7, 4.5))
         for dist in dists:
@@ -182,10 +245,11 @@ def plot_all(summary, plot_dir, name):
         ax.set_xscale("log", base=2)
         ax.set_yscale("log")
         ax.set_xlabel("size (square)")
-        ax.set_ylabel("relative Frobenius error vs float32 (%)")
-        ax.set_title("INT8 numerical error vs size")
+        ax.set_ylabel("relative Frobenius error vs reference (%)")
+        ax.set_title("Numerical error vs size (square; blocked = scalar exactly)")
         ax.grid(True, which="both", alpha=0.3)
-        ax.legend(fontsize=8)
+        ax.legend(fontsize=7, loc="center left", bbox_to_anchor=(1.01, 0.5))
+        fig.set_size_inches(9, 4.5)
         path = os.path.join(plot_dir, f"{name}_error_vs_size.png")
         fig.tight_layout()
         fig.savefig(path, dpi=150)

@@ -85,6 +85,7 @@ add_library(qlinear_app
     src/MatrixIO.cpp
     src/InputValidator.cpp
     src/ReferenceKernel.cpp
+    src/FloatKernel.cpp
     src/LinearOperator.cpp
     src/Int8Linear.cpp
     src/Benchmark.cpp)
@@ -165,13 +166,21 @@ if(BUILD_TESTING)
     qlinear_cli_test(bench_quick 0 "seed,dist,shape,m,k,n,operator"
         bench --config quick --sizes 8,16 --reps 1 --out -)
 
-    # INT8 operators end to end (Jenny): -1.4921 / -1.5115, ~1% from -1.5.
+    # INT8 operators end to end (Jenny): -1.492095 / -1.511811, < 1% from -1.5.
     qlinear_cli_test(golden_scalar 0 "scalar:.*-1\\.49.*-1\\.51"
         run --x ${qlinear_data}/golden_x.txt --w ${qlinear_data}/golden_w.txt
             --kernel scalar)
     qlinear_cli_test(golden_blocked 0 "blocked \\(block 1\\):.*-1\\.49.*-1\\.51"
         run --x ${qlinear_data}/golden_x.txt --w ${qlinear_data}/golden_w.txt
             --kernel blocked --block 1)
-    qlinear_cli_test(run_all_kernels 0 "reference:.*scalar:.*blocked"
+    qlinear_cli_test(run_all_kernels 0 "reference:.*float32:.*scalar:.*blocked"
         run --x ${qlinear_data}/golden_x.txt --w ${qlinear_data}/golden_w.txt)
+    qlinear_cli_test(golden_float32 0 "float32:.*-1\\.5 +-1\\.5.*relative_fro 0"
+        run --x ${qlinear_data}/golden_x.txt --w ${qlinear_data}/golden_w.txt
+            --kernel float32)
+    qlinear_cli_test(bench_batches 0 "batch,4,64,64,float32"
+        bench --config quick --sizes 8 --shapes square --dists uniform --reps 1
+            --batches 1,4 --batch-dim 64 --out -)
+    qlinear_cli_test(bench_bad_batches 1 "--batches must be at least 1"
+        bench --config quick --batches 0 --out -)
 endif()

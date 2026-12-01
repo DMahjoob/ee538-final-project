@@ -28,6 +28,10 @@ public:
     // Scale of the quantized W (valid after prepare()).
     float weight_scale() const { return scale_w_; }
 
+    // Per-call temporaries: the INT8 copy of X (m x K) and the INT32
+    // accumulator (m x N).
+    std::size_t forward_temp_bytes(std::size_t m) const override;
+
 protected:
     explicit Int8Linear(Quantizer quantizer) : quantizer_(quantizer) {}
 

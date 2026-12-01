@@ -36,6 +36,10 @@ std::vector<float> Int8Linear::do_forward(const std::vector<float>& x, std::size
     return y;
 }
 
+std::size_t Int8Linear::forward_temp_bytes(std::size_t m) const {
+    return m * in_features() * sizeof(std::int8_t) + m * out_features() * sizeof(std::int32_t);
+}
+
 // ---- ScalarInt8Linear --------------------------------------------------------
 
 std::size_t ScalarInt8Linear::weight_storage_bytes() const {
