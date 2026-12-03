@@ -30,7 +30,7 @@ ctest --test-dir build --output-on-failure
 - **Build type:** defaults to `Release`, which compiles with `-O3 -DNDEBUG`.
 - **Warnings:** every target is built with `-Wall -Wextra -Wpedantic`, and the code compiles with no warnings.
 - **Sanitizers:** `-DQLINEAR_SANITIZE=ON` adds `-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer` to every target.
-- **Tested with:** Apple clang 16.0.0 (`clang-1600.0.26.4`) on an Apple M1 (8 GB, macOS 14).
+- **Tested with:** Apple clang 17.0.0 on an Apple M2 (16 GB, macOS 26.1).
 - **Dependencies:** the C++ code uses only the standard library. The plot script needs Python 3 with matplotlib.
 
 ## Operators and kernels
