@@ -223,7 +223,7 @@ Each row also has the error against the reference, the compiler and the build fl
 
 **Run:** `scripts/run_benchmarks.sh default`. Raw data is in `results/raw/bench_default_20261201-122925.csv` (1,015 measured repetitions), with the environment in the matching `.env.txt`. The full median/IQR table is `results/tables/bench_default_20261201-122925_summary.md`, and the plots are in `results/plots/`.
 
-**Setup:** Apple M1 (8 GB), Apple clang 16, `-O3`, single thread, seed 538, 1 warm-up + 5 measured runs per configuration. Run-to-run spread is small: the interquartile range is at most 5.1% of the median for every configuration that takes more than 1 ms.
+**Setup:** Apple M2 (16 GB), Apple clang 17, `-O3`, single thread, seed 538, 1 warm-up + 5 measured runs per configuration. Run-to-run spread is small: the interquartile range is at most 5.1% of the median for every configuration that takes more than 1 ms.
 
 **Speed against the optimized float32 baseline.** The table shows median total time per `forward`, including int8 conversion costs, for uniform inputs. Speedup over `float32` is in parentheses.
 
