@@ -15,7 +15,7 @@ CPU-based symmetric INT8 quantized linear operator, `Y = X Wᵀ`.
 
 ## AI use
 
-Claude Code (Anthropic) was used to generate some of the code in this repository. The team reviewed all generated code, tested it with the suite described below, and is responsible for it.
+Claude Code was used to generate some of the code in this repository. We reviewed all generated code, tested it with the suite described below, and are responsible for it. We also used AI for the formatting of this README file.
 
 ## Build and test
 
